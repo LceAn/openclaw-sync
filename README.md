@@ -79,3 +79,11 @@ bash tests/test_sync.sh
 - 维护节奏：按月检查 Git 边界、敏感文件规则和跨平台 Shell 兼容性
 - 相关仓库：`openclaw-config` 是默认数据仓库，`openclaw-sync` 是同步工具，职责不同不合并
 - 维护边界：归档、删除、历史重写或强制推送需单独确认
+
+---
+
+## 文档
+
+- [CHANGELOG.md](CHANGELOG.md) — 更新日志
+- [ROADMAP.md](ROADMAP.md) — 未来更新计划
+- [PROJECT-PLAN.md](PROJECT-PLAN.md) — 项目计划

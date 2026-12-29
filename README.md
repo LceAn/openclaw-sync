@@ -1,56 +1,131 @@
 # openclaw-sync
 
-使用 Git 提交和同步 OpenClaw 配置工作区的 Bash 工具。它适合已经把配置目录初始化为独立 Git 仓库，并明确知道要同步到哪个 GitHub 仓库的场景。
+> Commit and sync an OpenClaw configuration workspace to a GitHub repository with Git.
 
-## 使用前提
+[![CI](https://github.com/LceAn/openclaw-sync/actions/workflows/test.yml/badge.svg)](https://github.com/LceAn/openclaw-sync/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Bash 3.2+](https://img.shields.io/badge/bash-3.2%2B-4eaa25.svg)
 
-- Bash 3.2+、Git 2.x
-- 配置工作区本身必须是 Git 仓库
-- 当前分支必须与 `OPENCLAW_SYNC_BRANCH` 一致
-- `origin` 必须精确指向 `OPENCLAW_SYNC_REPO`
+English · [简体中文](README.zh-CN.md)
+
+`openclaw-sync.sh` is a Bash tool (version 1.0.0, nicknamed 海底龙宫 in its early design notes) that pushes an OpenClaw configuration workspace to a GitHub repository through Git, with an optional pull before each push. It is intended for users who already keep their config directory in its own Git repository and know exactly which GitHub repository it should sync to.
+
+## Features
+
+- `--status` shows working tree status, the last five commits, the `origin` URL (with embedded credentials redacted) and how many commits local and remote are ahead of each other.
+- `--dry-run` lists new, modified and deleted files and prints the Git commands a real sync would run, without touching the repository.
+- `--push` stages all changes (`git add -A`), blocks sensitive filenames, commits with a timestamped message and pushes to `origin`.
+- `--pull` performs `git pull --rebase --autostash origin <branch>` before committing; a conflict or failed pull stops the run.
+- Preflight verification requires the workspace to be a Git repository on the configured branch whose `origin` is exactly the configured `owner/repo` (HTTPS, SSH or `ssh://` form).
+- Sensitive filename guard on staged files: `.env`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.token`, `*.secret`, `id_rsa`, `id_ed25519` and `*credentials*.json` stop the commit; `.env.example` is allowed.
+- Never force-pushes, never rewrites history and never deletes remote branches.
+- Two helper scripts: an interactive first-sync wizard and an optional repository creator built on the GitHub CLI.
+
+## Prerequisites
+
+- macOS, Linux or WSL, with Bash 3.2+ and Git 2.x.
+- The configuration workspace is already a Git repository with the target remote configured as `origin`.
+- The workspace has the expected branch checked out, and your Git credentials (SSH agent, Keychain or Credential Manager) can reach `origin`.
+- The GitHub CLI `gh`, authenticated with `gh auth login`, is only needed for `init-github-repo.sh`.
+
+Prepare a workspace that is not yet a Git repository:
+
+```bash
+cd "$HOME/Desktop/openclaw/Config"
+git init -b main
+git remote add origin git@github.com:your-account/openclaw-config.git
+```
+
+## Quick Start
 
 ```bash
 git clone https://github.com/LceAn/openclaw-sync.git
 cd openclaw-sync
-chmod +x openclaw-sync.sh
+chmod +x openclaw-sync.sh quick-start.sh
+./openclaw-sync.sh --version
 
 export OPENCLAW_SYNC_WORKSPACE="$HOME/Desktop/openclaw/Config"
 export OPENCLAW_SYNC_REPO="your-account/openclaw-config"
 export OPENCLAW_SYNC_BRANCH="main"
-```
 
-## 操作
-
-```bash
 ./openclaw-sync.sh --status
 ./openclaw-sync.sh --dry-run --push
 ./openclaw-sync.sh --push
-./openclaw-sync.sh --pull --push
 ```
 
-| 参数 | 行为 |
+`./quick-start.sh` offers an interactive version of the first run: it checks that Git is installed and the sync script is executable, asks for the workspace path (default `$HOME/Desktop/openclaw/Config`), previews the changes with `-n -p` and then runs `-p`. It does not create the repository or configure `origin`.
+
+## Usage
+
+### Modes
+
+```bash
+./openclaw-sync.sh --status                # inspect workspace, commits and divergence
+./openclaw-sync.sh --dry-run --push        # preview files that would be synced
+./openclaw-sync.sh --push                  # stage, commit and push
+./openclaw-sync.sh --pull --push           # pull --rebase --autostash, then commit and push
+./openclaw-sync.sh -fp                     # same as --pull --push
+```
+
+When `--status` is given, only the status report runs. When `--dry-run` is given (with or without `--push`), only the change preview runs. Otherwise a real sync runs: optional pull, `git add -A`, sensitive filename check, commit, and finally `git push origin <branch>` if `--push` was requested. A run with no changes reports that there is nothing to commit and does not push.
+
+### Options
+
+| Option | Behavior |
 | --- | --- |
-| `-s`, `--status` | 查看工作区、提交和远端差异 |
-| `-n`, `--dry-run` | 只列出变化，不修改 Git 状态 |
-| `-p`, `--push` | 暂存、提交并推送 |
-| `-f`, `--pull` | 提交前执行 `pull --rebase --autostash` |
-| `-w`, `--workspace` | 临时指定工作区 |
-| `-v`, `--verbose` | 输出调试日志 |
+| `-s`, `--status` | Show workspace, commit and remote divergence information |
+| `-n`, `--dry-run` | Preview changes only; no pull, stage, commit or push |
+| `-p`, `--push` | Stage, commit and push |
+| `-f`, `--pull` | Run `git pull --rebase --autostash` before committing |
+| `-fp`, `-pf` | Combined pull and push |
+| `-w`, `--workspace PATH` | Use this workspace path for the current run |
+| `-v`, `--verbose` | Print debug log lines |
+| `-h`, `--help` | Show usage help |
+| `-V`, `--version` | Print the version |
+| `-c`, `--config FILE` | Not implemented: exits with code 2 and asks for the `OPENCLAW_SYNC_*` environment variables |
 
-兼容 `-fp` 和 `-pf` 组合。`--config` 目前会明确报错；JSON 配置文件尚未实现，应使用环境变量，避免出现“看似读取、实际忽略”的配置。
+Unknown options exit with code 1; a missing path after `-w` exits with code 2.
 
-## 安全边界
+### Configuration
 
-- 执行前核对工作区、当前分支和 `origin`，不一致时停止。
-- 拉取发生冲突或失败时停止，不继续提交本地内容。
-- 自动提交前拦截 `.env`、私钥、证书、Token 和 credentials JSON 等敏感文件名；`.env.example` 允许提交。
-- 文件名检查不能识别普通 JSON 或 Markdown 中的密钥内容，首次同步前仍应运行 `git diff --cached` 或使用专门的密钥扫描工具。
-- `init-github-repo.sh` 只创建不存在的仓库。发现同名远端时直接退出，不删除或重建。
-- 不执行强制推送、历史重写或远端分支删除。
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENCLAW_SYNC_WORKSPACE` | `./Config` | Path to the config workspace; relative paths are resolved from the directory you run the script in |
+| `OPENCLAW_SYNC_REPO` | `LceAn/openclaw-config` | Target GitHub repository in `owner/repo` form; must match `origin` |
+| `OPENCLAW_SYNC_BRANCH` | `main` | Branch to check out, pull and push |
 
-同步日志写入本工具目录的 `logs/`，由 `.gitignore` 排除。状态输出会遮盖 HTTPS 远端 URL 中内嵌的凭据。
+Environment variables override `-w` when both are set, because configuration is loaded after arguments are parsed. No JSON configuration file is read; `--config` is deliberately rejected instead of being silently ignored.
 
-## 验证
+### Safety boundaries
+
+- The tool stops before touching Git if the workspace is missing, is not a Git repository, is on a different branch than configured, or its `origin` does not match `OPENCLAW_SYNC_REPO`. For pull and push it also checks that `origin` is reachable with `git ls-remote`.
+- If the pull fails or conflicts, the sync stops and local changes are not committed. Resolve the rebase in the workspace with normal Git commands.
+- The sensitive filename check runs after `git add -A` and only inspects file names; it cannot detect secrets inside ordinary JSON or Markdown files. Review `git diff --cached` or run a dedicated secret scanner before the first sync.
+- When a file is blocked, unstage it with `git restore --staged <path>` and add it to the workspace `.gitignore`. Adding it to `.gitignore` later does not remove it from existing history; rotate the credential first and treat history cleanup as a separate decision.
+- No force push, history rewrite or remote branch deletion is performed. `init-github-repo.sh` creates a missing repository with `gh repo create`; if a repository with the same name exists it exits without deleting or recreating it.
+- Do not put tokens in scripts, config files or remote URLs. Prefer an SSH agent, macOS Keychain, Git Credential Manager or the system keyring. Status output masks credentials embedded in HTTPS remote URLs as `***`.
+- Sync logs are written to `logs/` inside the tool directory and excluded from Git. Treat logs as flow records, not as a place for credentials.
+
+## Project Structure
+
+```
+openclaw-sync/
+├── openclaw-sync.sh      # main sync CLI (v1.0.0)
+├── quick-start.sh        # interactive first-sync wizard
+├── init-github-repo.sh   # optional: create the GitHub repository with gh
+├── docs/
+│   ├── INSTALL.md        # install, authentication and workspace setup (Chinese)
+│   └── USAGE.md          # recommended flow, troubleshooting (Chinese)
+├── tests/test_sync.sh    # local shell tests
+├── PROJECT-PLAN.md       # early product plan
+├── TaskBoard/            # early GUI research and design notes
+├── CHANGELOG.md
+└── ROADMAP.md
+```
+
+`PROJECT-PLAN.md` and the files in `TaskBoard/` describe early product ideas such as a desktop GUI and a JSON config file. They are kept for history and do not describe features that exist today.
+
+## Testing
 
 ```bash
 bash -n openclaw-sync.sh quick-start.sh init-github-repo.sh tests/test_sync.sh
@@ -58,32 +133,16 @@ shellcheck -x openclaw-sync.sh quick-start.sh init-github-repo.sh tests/test_syn
 bash tests/test_sync.sh
 ```
 
-测试使用临时本地 Git 仓库，不连接或修改真实 GitHub 仓库。
+`tests/test_sync.sh` works only with temporary local Git repositories and never contacts GitHub. It checks remote URL matching, credential redaction, sensitive path detection, `-fp` parsing, rejection of `--config` and of `-w` without a path, preflight checks, blocking of a staged `.env`, and that the init script contains no `gh repo delete`. CI installs `shellcheck` and `ripgrep` and runs the same three commands.
 
-## 文档
+## Documentation
 
-- [安装与认证](docs/INSTALL.md)
-- [使用与故障处理](docs/USAGE.md)
-- `PROJECT-PLAN.md` 和 `TaskBoard/` 保存早期产品设想，不代表当前已实现功能。
+- [docs/INSTALL.md](docs/INSTALL.md) — installation, authentication and workspace setup (Chinese)
+- [docs/USAGE.md](docs/USAGE.md) — recommended flow, multi-device sync, troubleshooting (Chinese)
+- [CHANGELOG.md](CHANGELOG.md) — release history
+- [ROADMAP.md](ROADMAP.md) — planned changes
+- [PROJECT-PLAN.md](PROJECT-PLAN.md) — early product plan (historical)
 
-## 许可
+## License
 
-[MIT](LICENSE)
-
-<!-- repo-readme-standard:v1 -->
-## 仓库维护信息
-
-- 项目类型：Git 配置同步工具
-- 当前状态：维护中
-- 可见性：public
-- 维护节奏：按月检查 Git 边界、敏感文件规则和跨平台 Shell 兼容性
-- 相关仓库：`openclaw-config` 是默认数据仓库，`openclaw-sync` 是同步工具，职责不同不合并
-- 维护边界：归档、删除、历史重写或强制推送需单独确认
-
----
-
-## 文档
-
-- [CHANGELOG.md](CHANGELOG.md) — 更新日志
-- [ROADMAP.md](ROADMAP.md) — 未来更新计划
-- [PROJECT-PLAN.md](PROJECT-PLAN.md) — 项目计划
+MIT — see [LICENSE](LICENSE).

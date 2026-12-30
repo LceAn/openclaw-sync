@@ -57,6 +57,36 @@ DO_PULL=false
 DO_PUSH=false
 check_prerequisites >/dev/null
 
+expect_preflight_failure() {
+  if (check_prerequisites >/dev/null 2>&1); then
+    echo "前置检查漏报：$1" >&2
+    exit 1
+  fi
+}
+
+git -C "$workspace" remote set-url --add --push origin https://github.com/example/config.git
+git -C "$workspace" remote set-url --add --push origin https://github.com/example/elsewhere.git
+expect_preflight_failure "多个推送目标"
+git -C "$workspace" config --unset-all remote.origin.pushurl
+git -C "$workspace" remote set-url --push origin https://github.com/example/other.git
+expect_preflight_failure "推送目标不匹配"
+git -C "$workspace" config --unset-all remote.origin.pushurl
+git -C "$workspace" switch -qc local-work
+expect_preflight_failure "分支不匹配"
+git -C "$workspace" switch -q main
+
+# Create a real, local conflict. Neither branch has any network operations.
+git -C "$workspace" switch -qc other
+printf 'other\n' > "$workspace/config.txt"
+git -C "$workspace" commit -qam other
+git -C "$workspace" switch -q main
+printf 'main\n' > "$workspace/config.txt"
+git -C "$workspace" commit -qam main
+if git -C "$workspace" merge other >/dev/null 2>&1; then exit 1; fi
+expect_preflight_failure "索引冲突"
+git -C "$workspace" merge --abort
+check_prerequisites >/dev/null
+
 printf '%s\n' secret > "$workspace/.env"
 git -C "$workspace" add -f .env
 (
@@ -68,7 +98,7 @@ git -C "$workspace" add -f .env
 )
 
 test ! -e "$test_root/deleted"
-if rg -q 'gh repo delete' "$(dirname "$0")/../init-github-repo.sh"; then
+if grep -Fq 'gh repo delete' "$(dirname "$0")/../init-github-repo.sh"; then
   echo "初始化脚本不应删除远端仓库" >&2
   exit 1
 fi

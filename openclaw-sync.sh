@@ -323,11 +323,21 @@ check_prerequisites() {
             has_error=true
         fi
 
-        local remote_url
+        local remote_url push_urls unmerged
+        if ! unmerged=$(git -C "$WORKSPACE_DIR" ls-files --unmerged) || [[ -n "$unmerged" ]]; then
+            error "索引存在未解决的冲突，或无法读取索引"
+            has_error=true
+        fi
         remote_url=$(git -C "$WORKSPACE_DIR" remote get-url origin 2>/dev/null || true)
+        push_urls=$(git -C "$WORKSPACE_DIR" remote get-url --push --all origin 2>/dev/null || true)
         if ! remote_matches_repo "$remote_url" "$GITHUB_REPO"; then
             error "origin 与目标仓库不一致，拒绝继续"
             has_error=true
+        elif ! remote_matches_repo "$push_urls" "$GITHUB_REPO"; then
+            error "origin 必须只有一个推送地址，且与目标仓库一致"
+            has_error=true
+        elif [[ "$has_error" == true ]]; then
+            error "请先解决本地工作区问题"
         elif [[ "$DO_PULL" == true || "$DO_PUSH" == true ]] && ! git -C "$WORKSPACE_DIR" ls-remote origin &> /dev/null; then
             error "无法通过 origin 访问目标仓库：$GITHUB_REPO"
             has_error=true

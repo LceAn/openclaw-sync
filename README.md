@@ -10,6 +10,8 @@ English · [简体中文](README.zh-CN.md)
 
 `openclaw-sync.sh` is a Bash tool (version 1.0.0, nicknamed 海底龙宫 in its early design notes) that pushes an OpenClaw configuration workspace to a GitHub repository through Git, with an optional pull before each push. It is intended for users who already keep their config directory in its own Git repository and know exactly which GitHub repository it should sync to.
 
+Preflight checks both fetch and push URLs. Resolve merge conflicts first. The workspace needs a single push URL pointing to the configured repository, even in preview mode.
+
 ## Features
 
 - `--status` shows working tree status, the last five commits, the `origin` URL (with embedded credentials redacted) and how many commits local and remote are ahead of each other.

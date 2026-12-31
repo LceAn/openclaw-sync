@@ -12,10 +12,22 @@ English · [简体中文](README.zh-CN.md)
 
 Preflight checks both fetch and push URLs. Resolve merge conflicts first. The workspace needs a single push URL pointing to the configured repository, even in preview mode.
 
+## Preview a workspace offline
+
+```json
+{"workspace":"./Config","repo":"example/config","branch":"main"}
+```
+
+```bash
+bash openclaw-sync.sh --config settings.json --dry-run --push
+```
+
+Use a UTF-8 JSON object up to 64 KiB. Unknown or duplicate keys, control characters and empty values produce exit code 2. Set the workspace to the repository root. Sensitive names and partially staged files block automatic staging. The preview describes local files before any pull.
+
 ## Features
 
 - `--status` shows working tree status, the last five commits, the `origin` URL (with embedded credentials redacted) and how many commits local and remote are ahead of each other.
-- `--dry-run` lists new, modified and deleted files and prints the Git commands a real sync would run, without touching the repository.
+- `--dry-run` lists added, modified, deleted, blocked and partially staged paths in the current local tree. Renames count as delete and add. It skips remote probes and logs even with `-fp`.
 - `--push` stages all changes (`git add -A`), blocks sensitive filenames, commits with a timestamped message and pushes to `origin`.
 - `--pull` performs `git pull --rebase --autostash origin <branch>` before committing; a conflict or failed pull stops the run.
 - Preflight verification requires the workspace to be a Git repository on the configured branch whose `origin` is exactly the configured `owner/repo` (HTTPS, SSH or `ssh://` form).
@@ -84,7 +96,7 @@ When `--status` is given, only the status report runs. When `--dry-run` is given
 | `-v`, `--verbose` | Print debug log lines |
 | `-h`, `--help` | Show usage help |
 | `-V`, `--version` | Print the version |
-| `-c`, `--config FILE` | Not implemented: exits with code 2 and asks for the `OPENCLAW_SYNC_*` environment variables |
+| `-c`, `--config FILE` | JSON settings using the Python 3 standard library |
 
 Unknown options exit with code 1; a missing path after `-w` exits with code 2.
 
@@ -96,13 +108,13 @@ Unknown options exit with code 1; a missing path after `-w` exits with code 2.
 | `OPENCLAW_SYNC_REPO` | `LceAn/openclaw-config` | Target GitHub repository in `owner/repo` form; must match `origin` |
 | `OPENCLAW_SYNC_BRANCH` | `main` | Branch to check out, pull and push |
 
-Environment variables override `-w` when both are set, because configuration is loaded after arguments are parsed. No JSON configuration file is read; `--config` is deliberately rejected instead of being silently ignored.
+Precedence from highest to lowest is environment, `-w`, JSON, defaults. Relative JSON workspace paths resolve next to the settings file. Use only the keys shown below.
 
 ### Safety boundaries
 
 - The tool stops before touching Git if the workspace is missing, is not a Git repository, is on a different branch than configured, or its `origin` does not match `OPENCLAW_SYNC_REPO`. For pull and push it also checks that `origin` is reachable with `git ls-remote`.
 - If the pull fails or conflicts, the sync stops and local changes are not committed. Resolve the rebase in the workspace with normal Git commands.
-- The sensitive filename check runs after `git add -A` and only inspects file names; it cannot detect secrets inside ordinary JSON or Markdown files. Review `git diff --cached` or run a dedicated secret scanner before the first sync.
+- File names are checked before and after staging. The guard also covers `.env.*` variants and `auth-profiles.json`. Review contents separately. A normal name can still hide a secret.
 - When a file is blocked, unstage it with `git restore --staged <path>` and add it to the workspace `.gitignore`. Adding it to `.gitignore` later does not remove it from existing history; rotate the credential first and treat history cleanup as a separate decision.
 - No force push, history rewrite or remote branch deletion is performed. `init-github-repo.sh` creates a missing repository with `gh repo create`; if a repository with the same name exists it exits without deleting or recreating it.
 - Do not put tokens in scripts, config files or remote URLs. Prefer an SSH agent, macOS Keychain, Git Credential Manager or the system keyring. Status output masks credentials embedded in HTTPS remote URLs as `***`.
@@ -135,7 +147,7 @@ shellcheck -x openclaw-sync.sh quick-start.sh init-github-repo.sh tests/test_syn
 bash tests/test_sync.sh
 ```
 
-`tests/test_sync.sh` works only with temporary local Git repositories and never contacts GitHub. It checks remote URL matching, credential redaction, sensitive path detection, `-fp` parsing, rejection of `--config` and of `-w` without a path, preflight checks, blocking of a staged `.env`, and that the init script contains no `gh repo delete`. CI installs `shellcheck` and `ripgrep` and runs the same three commands.
+`tests/test_sync.sh` uses disposable Git repositories and a command guard to check offline previews, configuration precedence, invalid settings, conflicts, remote matching, sensitive files and partially staged changes.
 
 ## Documentation
 

@@ -12,10 +12,22 @@
 
 预检同时核对拉取和推送地址。请先处理未解决的索引冲突。即使在预览模式下，工作区也只能有一个推送地址，并且须指向配置的仓库。
 
+## 离线预览工作区
+
+```json
+{"workspace":"./Config","repo":"example/config","branch":"main"}
+```
+
+```bash
+bash openclaw-sync.sh --config settings.json --dry-run --push
+```
+
+使用不超过 64 KiB 的 UTF-8 JSON 对象。未知字段、重复字段、控制字符和空值返回退出码 2。工作区必须指向仓库根目录。敏感文件名和部分暂存会阻止自动暂存。预览只反映拉取前的本地文件。
+
 ## 功能特性
 
 - `--status` 显示工作区状态、最近五次提交、`origin` 地址（内嵌凭据会被遮盖），以及本地与远端互相领先的提交数。
-- `--dry-run` 列出新增、修改和删除的文件，并打印真正同步时会执行的 Git 命令，不修改仓库状态。
+- `--dry-run` 核对本地新增、修改、删除、被拦截及部分暂存的路径数。重命名按删除与新增各一次统计。与 `-fp` 组合时也跳过远端探测和日志写入。
 - `--push` 暂存全部变更（`git add -A`），拦截敏感文件名，使用带时间戳的信息提交并推送到 `origin`。
 - `--pull` 在提交前执行 `git pull --rebase --autostash origin <branch>`；拉取失败或出现冲突时停止同步。
 - 前置检查要求工作区是 Git 仓库、当前分支与配置一致，并且 `origin` 精确匹配配置的 `owner/repo`（支持 HTTPS、SSH 及 `ssh://` 形式）。
@@ -84,7 +96,7 @@ export OPENCLAW_SYNC_BRANCH="main"
 | `-v`, `--verbose` | 输出调试日志 |
 | `-h`, `--help` | 显示帮助 |
 | `-V`, `--version` | 显示版本号 |
-| `-c`, `--config FILE` | 尚未实现：以退出码 2 结束，并提示改用 `OPENCLAW_SYNC_*` 环境变量 |
+| `-c`, `--config FILE` | 使用 Python 3 标准库读取 JSON 配置 |
 
 未知参数以退出码 1 结束；`-w` 后面缺少路径时以退出码 2 结束。
 
@@ -96,13 +108,13 @@ export OPENCLAW_SYNC_BRANCH="main"
 | `OPENCLAW_SYNC_REPO` | `LceAn/openclaw-config` | 目标 GitHub 仓库，格式为 `owner/repo`，必须与 `origin` 一致 |
 | `OPENCLAW_SYNC_BRANCH` | `main` | 用于检查、拉取和推送的分支 |
 
-由于配置在参数解析之后才加载，同时设置环境变量和 `-w` 时以环境变量为准。工具不读取 JSON 配置文件；`--config` 会明确报错，而不是被静默忽略。
+按环境变量、`-w`、JSON、默认值的顺序取值。JSON 工作区的相对路径以配置文件所在目录为基准。只接受下方示例中的字段。
 
 ### 安全边界
 
 - 工作区不存在、不是 Git 仓库、当前分支与配置不一致，或 `origin` 与 `OPENCLAW_SYNC_REPO` 不匹配时，工具会在操作 Git 之前停止。拉取和推送前还会通过 `git ls-remote` 确认 `origin` 可访问。
 - 拉取失败或发生冲突时同步立即停止，不会继续提交本地内容。请在工作区中用常规 Git 命令处理 rebase。
-- 敏感文件名检查在 `git add -A` 之后执行，且只检查文件名，无法识别普通 JSON 或 Markdown 文件中的密钥内容。首次同步前应查看 `git diff --cached` 或使用专门的密钥扫描工具。
+- 暂存前后都核查敏感文件名，包括 `.env.*` 变体和 `auth-profiles.json`。文件名检查无法发现普通文件内的密钥，请同时核对文件内容。
 - 文件被拦截后，用 `git restore --staged <path>` 将其移出暂存区，并补充到工作区的 `.gitignore`。事后才加入 `.gitignore` 并不会清除已有提交中的内容；应先轮换凭据，再单独评估历史清理。
 - 工具不执行强制推送、历史重写或远端分支删除。`init-github-repo.sh` 使用 `gh repo create` 创建不存在的仓库；若同名仓库已存在，则直接退出，不删除也不重建。
 - 不要把 Token 写进脚本、配置文件或远端 URL，优先使用 SSH Agent、macOS Keychain、Git Credential Manager 或系统密钥环。状态输出会把 HTTPS 远端 URL 中内嵌的凭据遮盖为 `***`。
@@ -135,7 +147,7 @@ shellcheck -x openclaw-sync.sh quick-start.sh init-github-repo.sh tests/test_syn
 bash tests/test_sync.sh
 ```
 
-`tests/test_sync.sh` 只使用临时本地 Git 仓库，不会连接 GitHub。它检查远端 URL 匹配、凭据遮盖、敏感路径识别、`-fp` 参数解析、`--config` 与缺少路径的 `-w` 是否被拒绝、前置检查、已暂存的 `.env` 是否被拦截，以及初始化脚本中是否不含 `gh repo delete`。CI 会安装 `shellcheck` 与 `ripgrep` 并执行同样三条命令。
+`tests/test_sync.sh` 通过临时仓库和命令拦截验证离线预览、配置优先级、非法字段、冲突、远端匹配、敏感文件和部分暂存。
 
 ## 文档
 

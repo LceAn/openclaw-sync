@@ -43,6 +43,7 @@ readonly REPO_URL="https://github.com/LceAn/openclaw-sync"
 DEFAULT_GITHUB_REPO="LceAn/openclaw-config"
 DEFAULT_GITHUB_BRANCH="main"
 DEFAULT_WORKSPACE="./Config"
+CONFIG_FILE=""
 
 # =============================================================================
 # 全局变量
@@ -164,7 +165,60 @@ init_log() {
 # 配置加载
 # =============================================================================
 
+read_settings() {
+    command -v python3 >/dev/null || { error "--config 需要 Python 3" >&2; return 2; }
+    python3 - "$1" <<'PY'
+import json
+import os
+import sys
+
+
+def distinct(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError()
+        result[key] = value
+    return result
+
+
+try:
+    path = os.path.abspath(sys.argv[1])
+    if not os.path.isfile(path) or os.path.getsize(path) > 65536:
+        raise ValueError()
+    with open(path, encoding="utf-8-sig") as source:
+        data = json.load(source, object_pairs_hook=distinct)
+    keys = ("workspace", "repo", "branch")
+    if not isinstance(data, dict) or not data or set(data) - set(keys):
+        raise ValueError()
+    if not all(isinstance(v, str) and v.strip() and v.isprintable() for v in data.values()):
+        raise ValueError()
+    if "workspace" in data:
+        data["workspace"] = os.path.abspath(os.path.join(os.path.dirname(path), data["workspace"]))
+        if not data["workspace"].isprintable():
+            raise ValueError()
+    for key in keys:
+        print(data.get(key, ""))
+    print("end")
+except (ValueError, OSError, RecursionError):
+    print("Invalid JSON settings: use workspace, repo and/or branch only", file=sys.stderr)
+    sys.exit(2)
+PY
+}
+
 load_config() {
+    if [[ -n "$CONFIG_FILE" ]]; then
+        local values workspace repo branch
+        values=$(read_settings "$CONFIG_FILE") || return 2
+        {
+            IFS= read -r workspace
+            IFS= read -r repo
+            IFS= read -r branch
+        } <<< "$values"
+        WORKSPACE_DIR="${WORKSPACE_DIR:-$workspace}"
+        GITHUB_REPO="${GITHUB_REPO:-$repo}"
+        GITHUB_BRANCH="${GITHUB_BRANCH:-$branch}"
+    fi
     debug "加载配置..."
     
     # 默认配置
@@ -209,8 +263,12 @@ parse_args() {
                 shift
                 ;;
             -c|--config)
-                error "配置文件参数尚未实现，请使用 OPENCLAW_SYNC_* 环境变量"
-                exit 2
+                if [[ $# -lt 2 || -z "${2:-}" || -n "$CONFIG_FILE" ]]; then
+                    error "--config 需要且只接受一个文件路径"
+                    exit 2
+                fi
+                CONFIG_FILE="$2"
+                shift 2
                 ;;
             -w|--workspace)
                 if [[ $# -lt 2 ]]; then
@@ -256,6 +314,7 @@ ${BOLD}选项:${NC}
   -s, --status      仅显示同步状态
   -v, --verbose     详细输出模式
   -w, --workspace   指定工作区路径
+  -c, --config FILE 读取 JSON（workspace、repo、branch）
   -h, --help        显示此帮助信息
   -V, --version     显示版本号
 
@@ -308,7 +367,7 @@ check_prerequisites() {
         error "工作区目录不存在：$WORKSPACE_DIR"
         has_error=true
     else
-        WORKSPACE_DIR=$(cd "$WORKSPACE_DIR" && pwd -P)
+        WORKSPACE_DIR=$(cd -- "$WORKSPACE_DIR" && pwd -P)
         success "工作区目录存在：$WORKSPACE_DIR"
     fi
 
@@ -316,6 +375,12 @@ check_prerequisites() {
         error "工作区不是 Git 仓库：$WORKSPACE_DIR"
         has_error=true
     elif [[ -d "$WORKSPACE_DIR" ]]; then
+        local top
+        top=$(git -C "$WORKSPACE_DIR" rev-parse --show-toplevel 2>/dev/null || true)
+        if [[ "$top" != "$WORKSPACE_DIR" ]]; then
+            error "请指向仓库根目录，避免暂存子目录之外的变更"
+            has_error=true
+        fi
         local current_branch
         current_branch=$(git -C "$WORKSPACE_DIR" branch --show-current)
         if [[ "$current_branch" != "$GITHUB_BRANCH" ]]; then
@@ -338,7 +403,7 @@ check_prerequisites() {
             has_error=true
         elif [[ "$has_error" == true ]]; then
             error "请先解决本地工作区问题"
-        elif [[ "$DO_PULL" == true || "$DO_PUSH" == true ]] && ! git -C "$WORKSPACE_DIR" ls-remote origin &> /dev/null; then
+        elif [[ "$DRY_RUN" == false && "$STATUS_ONLY" == false && ( "$DO_PULL" == true || "$DO_PUSH" == true ) ]] && ! git -C "$WORKSPACE_DIR" ls-remote origin &> /dev/null; then
             error "无法通过 origin 访问目标仓库：$GITHUB_REPO"
             has_error=true
         else
@@ -377,31 +442,32 @@ redact_remote_url() {
 }
 
 is_sensitive_path() {
-    local path
-    path=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
-    local name="${path##*/}"
-    case "$name" in
-        .env.example|*.env.example)
-            return 1
-            ;;
-        .env|*.env|*.pem|*.key|*.p12|*.pfx|*.token|*.secret|id_rsa|id_ed25519|*credentials*.json)
-            return 0
-            ;;
-        *)
-            return 1
-            ;;
+    # Keep this in Bash. Spawning tr once per file dominates large previews.
+    local path="${1:-}" restore=false result=1
+    if ! shopt -q nocasematch; then
+        shopt -s nocasematch
+        restore=true
+    fi
+    case "${path##*/}" in
+        .env.example|*.env.example) ;;
+        .env|.env.*|*.env|*.pem|*.key|*.p12|*.pfx|*.token|*.secret|id_rsa|id_ed25519|*credentials*.json|auth-profiles.json)
+            result=0 ;;
     esac
+    if [[ "$restore" == true ]]; then shopt -u nocasematch; fi
+    return "$result"
 }
 
 check_staged_sensitive_paths() {
     local found=false
-    local path
-    while IFS= read -r path; do
+    local path complete=false
+    while IFS= read -r -d '' path; do
+        if [[ -z "$path" ]]; then complete=true; break; fi
         if is_sensitive_path "$path"; then
-            error "检测到敏感文件名：$path"
+            error "检测到敏感文件名，已停止提交"
             found=true
         fi
-    done < <(git diff --cached --name-only --diff-filter=ACMR)
+    done < <(git diff --cached --no-renames -z --name-only --diff-filter=ACMT && printf '\0')
+    [[ "$complete" == true ]] || return 1
 
     [[ "$found" == false ]]
 }
@@ -416,7 +482,7 @@ check_status() {
     cd "$WORKSPACE_DIR"
     
     # 检查是否是 Git 仓库
-    if [[ ! -d ".git" ]]; then
+    if [[ ! -d ".git" && ! -f ".git" ]]; then
         warn "工作区目录不是 Git 仓库"
         info "文件列表："
         ls -la
@@ -429,7 +495,7 @@ check_status() {
     
     # 提交历史
     echo -e "\n${BLUE}${BOLD}=== 最近提交 ===${NC}"
-    git log --oneline -5
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then git log --oneline -5; fi
     
     # 远程信息
     echo -e "\n${BLUE}${BOLD}=== 远程仓库 ===${NC}"
@@ -462,52 +528,38 @@ check_status() {
 # 预览变更
 # =============================================================================
 
+# A trailing empty record distinguishes an empty tree from a failed Git command.
+# --no-renames keeps every record self-contained, even with tabs or line breaks.
 preview_changes() {
-    print_header "预览变更"
-    
-    cd "$WORKSPACE_DIR"
-    
-    echo -e "\n${YELLOW}${BOLD}=== 将要同步的变更 ===${NC}"
-    
-    local has_changes=false
-    
-    # 未跟踪的文件
-    local untracked
-    untracked=$(git ls-files --others --exclude-standard)
-    if [[ -n "$untracked" ]]; then
-        echo -e "\n${BLUE}新文件（将添加）:${NC}"
-        while IFS= read -r path; do
-            printf '  + %s\n' "$path"
-        done <<< "$untracked"
-        has_changes=true
-    fi
-    
-    # 修改的文件
-    local modified
-    modified=$(git diff HEAD --name-only 2>/dev/null || git diff --name-only)
-    if [[ -n "$modified" ]]; then
-        echo -e "\n${BLUE}修改的文件:${NC}"
-        while IFS= read -r path; do
-            printf '  ~ %s\n' "$path"
-        done <<< "$modified"
-        has_changes=true
-    fi
-    
-    # 删除的文件
-    local deleted
-    deleted=$(git diff HEAD --name-only --diff-filter=D 2>/dev/null || git diff --name-only --diff-filter=D)
-    if [[ -n "$deleted" ]]; then
-        echo -e "\n${BLUE}删除的文件:${NC}"
-        while IFS= read -r path; do
-            printf '  - %s\n' "$path"
-        done <<< "$deleted"
-        has_changes=true
-    fi
-    
-    if [[ "$has_changes" == false ]]; then
-        success "没有变更需要同步"
-    else
-        info "\n如果执行同步，将提交上述变更到：$GITHUB_REPO"
+    local entry flags path kind complete=false
+    local added=0 modified=0 deleted=0 blocked=0 partial=0
+    print_header "本地变更"
+    while IFS= read -r -d '' entry; do
+        if [[ -z "$entry" ]]; then complete=true; break; fi
+        flags="${entry:0:2}"
+        path="${entry:3}"
+        case "$flags" in
+            *D*) deleted=$((deleted+1)); kind='-' ;;
+            '??'|*A*) added=$((added+1)); kind='+' ;;
+            *) modified=$((modified+1)); kind='~' ;;
+        esac
+        if [[ "$kind" != '-' ]] && is_sensitive_path "$path"; then
+            blocked=$((blocked+1))
+            printf '  ! [敏感文件名已隐藏]\n'
+        else
+            printf '  %s %q\n' "$kind" "$path"
+        fi
+        if [[ "$flags" != '??' && "$flags" != ' '* && "$flags" != *' ' ]]; then
+            partial=$((partial+1))
+        fi
+    done < <(git --no-optional-locks -C "$WORKSPACE_DIR" status --porcelain=v1 -z \
+        --no-renames --untracked-files=all && printf '\0')
+    [[ "$complete" == true ]] || { error "读取 Git 状态失败"; return 1; }
+    printf 'added=%d modified=%d deleted=%d blocked=%d partial=%d\n' \
+        "$added" "$modified" "$deleted" "$blocked" "$partial"
+    if ((blocked || partial)); then
+        error "请先处理敏感文件或部分暂存的文件，已停止自动提交"
+        return 1
     fi
 }
 
@@ -518,6 +570,8 @@ preview_changes() {
 execute_sync() {
     cd "$WORKSPACE_DIR"
     
+    preview_changes || return 1
+
     # 步骤 1: 拉取远程更新
     if [[ "$DO_PULL" == true ]]; then
         print_header "步骤 1: 拉取远程更新"
@@ -527,6 +581,7 @@ execute_sync() {
         else
             if git pull --rebase --autostash origin "$GITHUB_BRANCH"; then
                 success "拉取成功"
+                preview_changes || return 1
             else
                 error "拉取失败，停止同步；请先处理冲突"
                 return 1
@@ -574,8 +629,8 @@ execute_sync() {
         if git commit -m "$commit_msg"; then
             success "提交成功"
         else
-            warn "提交失败，可能没有变更"
-            return
+            error "提交失败，已停止推送"
+            return 1
         fi
     fi
     
@@ -611,8 +666,12 @@ execute_sync() {
 main() {
     trap cleanup EXIT
     parse_args "$@"
-    load_config
-    init_log
+    load_config || return 2
+    if [[ "$DRY_RUN" == true || "$STATUS_ONLY" == true ]]; then
+        export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+    else
+        init_log
+    fi
     
     print_banner
     
